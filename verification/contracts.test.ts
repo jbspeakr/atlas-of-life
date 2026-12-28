@@ -1520,6 +1520,45 @@ export default config;
     expect(visitFromRow(rows[1])).toEqual({ country: "GR", city: "Kalamos", date: "2025-04-27", trip: "Spring, 2025" });
     expect(() => visitFromRow({ line: 9, fields: { country: "GR", city: "", start: "2025-01-01" } })).toThrow(/line 9/);
   });
+  it("reads semicolon-separated CSV rows", async () => {
+    const { parseCsv, visitFromRow } = await import("../scripts/authoring.ts");
+    const rows = parseCsv('country;city;start;end;label;trip\r\nde;"Wendisch Rietz";2025-04-04;2025-04-06;;\nGR;Kalamos;2025-04-27;;;"Spring; 2025"\n');
+    expect(rows.map((row) => row.line)).toEqual([2, 3]);
+    expect(visitFromRow(rows[0])).toEqual({ country: "DE", city: "Wendisch Rietz", dateRange: ["2025-04-04", "2025-04-06"] });
+    expect(visitFromRow(rows[1])).toEqual({ country: "GR", city: "Kalamos", date: "2025-04-27", trip: "Spring; 2025" });
+  });
+  it("keeps a quoted line break inside one CSV field", async () => {
+    const { parseCsv, visitFromRow } = await import("../scripts/authoring.ts");
+    const rows = parseCsv('country,city,start,label\nDE,Berlin,2025-05-01,"first\nsecond"\nGR,Kalamos,2025-05-03,plain\n');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].fields.label).toBe("first\nsecond");
+    expect(rows[1].line).toBe(4);
+    expect(visitFromRow(rows[1])).toEqual({ country: "GR", city: "Kalamos", date: "2025-05-03", label: "plain" });
+  });
+  it("keeps a quote inside a plain CSV value from joining rows", async () => {
+    const { parseCsv } = await import("../scripts/authoring.ts");
+    const rows = parseCsv('country,city,start,label\nDE,Berlin,2025-05-01,Room 5" north\nGR,Kalamos,2025-05-03,\nPL,Gdansk,2025-05-05,Room 7" south\n');
+    expect(rows.map((row) => row.line)).toEqual([2, 3, 4]);
+    expect(rows.map((row) => row.fields.label)).toEqual(['Room 5" north', "", 'Room 7" south']);
+  });
+  it("refuses a CSV whose quoted field is never closed", async () => {
+    const { parseCsv } = await import("../scripts/authoring.ts");
+    expect(() => parseCsv('country,city,start,label\nDE,Berlin,2025-05-01,"Spring\nGR,Kalamos,2025-05-03,\nPL,Gdansk,2025-05-05,\n')).toThrow(/line 2/);
+  });
+  it("refuses a CSV whose unclosed quote is closed by a later quoted value", async () => {
+    const { parseCsv } = await import("../scripts/authoring.ts");
+    expect(() => parseCsv('country,city,start,label\nDE,Berlin,2025-05-01,"Spring\nGR,Kalamos,2025-05-03,"Summer"\nPL,Gdansk,2025-05-05,\n')).toThrow(/line 2/);
+  });
+  it("allows spaces after a closing CSV quote", async () => {
+    const { parseCsv } = await import("../scripts/authoring.ts");
+    const rows = parseCsv('country,city,start,label\nDE,"Berlin" ,2025-05-01,"Spring"  \nGR,Kalamos,2025-05-03,"Summer"');
+    expect(rows.map((row) => [row.fields.city, row.fields.label])).toEqual([["Berlin", "Spring"], ["Kalamos", "Summer"]]);
+  });
+  it("names the columns found when a required CSV column is missing", async () => {
+    const { parseCsv, visitFromRow } = await import("../scripts/authoring.ts");
+    const rows = parseCsv("country\tcity\tstart\nDE\tBerlin\t2025-05-01\n");
+    expect(() => visitFromRow(rows[0])).toThrow(/columns found: country\tcity\tstart/);
+  });
 });
 function evalConfig(text: string): unknown {
   const js = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;

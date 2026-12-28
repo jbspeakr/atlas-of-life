@@ -150,46 +150,90 @@ export function insertVisit(source: string, visit: AuthoredVisit): string {
 }
 
 export type CsvRow = { line: number; fields: Record<string, string> };
-/** Minimal RFC 4180 reader: comma separated, optional double quotes, LF or CRLF. */
+/** Minimal RFC 4180 reader: comma or semicolon separated, optional double quotes, LF or CRLF. */
 export function parseCsv(text: string): CsvRow[] {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const split = (line: string): string[] => {
-    const out: string[] = [];
-    let field = "";
+  const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  // Pick the delimiter from the header line, outside quotes: Excel writes ";" in many locales.
+  const headerLine = source.split("\n", 1)[0] ?? "";
+  const countOutsideQuotes = (delimiter: string): number => {
+    let count = 0;
     let quoted = false;
-    for (let i = 0; i < line.length; i++) {
-      const char = line[i];
-      if (quoted) {
-        if (char === '"' && line[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else if (char === '"') quoted = false;
-        else field += char;
-      } else if (char === '"') quoted = true;
-      else if (char === ",") {
-        out.push(field);
-        field = "";
-      } else field += char;
+    for (const char of headerLine) {
+      if (char === '"') quoted = !quoted;
+      else if (!quoted && char === delimiter) count++;
     }
-    out.push(field);
-    return out.map((value) => value.trim());
+    return count;
   };
-  const header = split(lines[0] ?? "").map((name) => name.toLowerCase());
+  const delimiter = countOutsideQuotes(";") > countOutsideQuotes(",") ? ";" : ",";
+
+  // Read character by character so a quoted field may contain the delimiter or a line break.
+  const records: { line: number; values: string[] }[] = [];
+  let values: string[] = [];
+  let field = "";
+  let quoted = false;
+  let line = 1;
+  let recordLine = 1;
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+    if (quoted) {
+      if (char === '"' && source[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (char === '"') {
+        quoted = false;
+        // After a closing quote only spaces, the delimiter, a line break or the end of the file may follow.
+        let next = i + 1;
+        while (source[next] === " " || source[next] === "\t") next++;
+        const after = source[next];
+        if (after !== undefined && after !== delimiter && after !== "\n") {
+          throw new Error(`line ${recordLine}: unexpected text after a closing quotation mark`);
+        }
+      } else {
+        if (char === "\n") line++;
+        field += char;
+      }
+    } else if (char === '"' && field.trim() === "") quoted = true;
+    // A quote after other text, as in 5" north, is an ordinary character.
+    else if (char === '"') field += char;
+    else if (char === delimiter) {
+      values.push(field);
+      field = "";
+    } else if (char === "\n") {
+      values.push(field);
+      records.push({ line: recordLine, values });
+      values = [];
+      field = "";
+      line++;
+      recordLine = line;
+    } else field += char;
+  }
+  if (quoted) throw new Error(`line ${recordLine}: quoted field is never closed`);
+  if (field !== "" || values.length) {
+    values.push(field);
+    records.push({ line: recordLine, values });
+  }
+
+  const header = (records[0]?.values ?? []).map((name) => name.trim().toLowerCase());
   const rows: CsvRow[] = [];
-  lines.slice(1).forEach((line, index) => {
-    if (!line.trim()) return;
-    const values = split(line);
+  for (const record of records.slice(1)) {
+    const trimmed = record.values.map((value) => value.trim());
+    if (trimmed.every((value) => value === "")) continue;
     rows.push({
-      line: index + 2,
-      fields: Object.fromEntries(header.map((name, column) => [name, values[column] ?? ""])),
+      line: record.line,
+      fields: Object.fromEntries(header.map((name, column) => [name, trimmed[column] ?? ""])),
     });
-  });
+  }
   return rows;
 }
 
 export function visitFromRow(row: CsvRow): AuthoredVisit {
   const { country, city, start, end, label, trip, region, daytrip, via } = row.fields;
-  if (!country || !city || !start) throw new Error(`line ${row.line}: country, city and start are required`);
+  if (!country || !city || !start) {
+    const found = Object.keys(row.fields).filter((name) => name !== "");
+    throw new Error(
+      `line ${row.line}: country, city and start are required (columns found: ${found.length ? found.join(", ") : "none"})`,
+    );
+  }
   const visit: AuthoredVisit = {
     country: country.toUpperCase(),
     city,
