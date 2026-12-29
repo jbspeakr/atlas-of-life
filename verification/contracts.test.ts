@@ -1506,6 +1506,39 @@ export default config;
     for (const text of [result, empty, noComma])
       expect(() => validateConfig(evalConfig(text))).not.toThrow();
   });
+  it("keeps every comment and blank line around the insertion", async () => {
+    const { insertVisit } = await import("../scripts/authoring.ts");
+    const visit = { country: "GR", city: "Kalamos", date: "2025-04-27" };
+    const inline = fc.constantFrom("", " ", " /* a ], here */ ", "/* two\n  lines */");
+    const lines = fc.constantFrom("\n", "\n\n", " // my note\n", "\n    // TODO: Rome ], Athens\n", "\n  /* a\n  ] */\n", "\n    // one\n\n    // two\n");
+    const gap = fc.oneof(inline, lines);
+    const city = fc.constantFrom("Berlin", "Rome ]", "Oslo // x");
+    fc.assert(
+      fc.property(
+        fc.array(fc.tuple(gap, city), { maxLength: 3 }),
+        fc.record({ beforeComma: gap, comma: fc.boolean(), afterComma: gap, indent: fc.constantFrom("", "  ", "\t"), crlf: fc.boolean() }),
+        (entries, { beforeComma, comma, afterComma, indent, crlf }) => {
+          const eol = (text: string) => (crlf ? text.replaceAll("\n", "\r\n") : text);
+          const list = entries.map(([before, name]) => `${before}{ country: "DE", city: "${name}", date: "2024-04-25" }`).join(",");
+          const file = (separator: string) =>
+            eol(`const config = {\n  visits: [${list}${separator}${beforeComma}${comma && entries.length ? "," : ""}${afterComma}${indent}],\n};\nexport default config;\n`);
+          const result = insertVisit(file(""), visit);
+          // Taking one run of new text out again leaves the file, with the comma it lacked.
+          const kept = file(comma || !entries.length ? "" : ",");
+          let start = 0;
+          while (start < kept.length && kept[start] === result[start]) start++;
+          expect(result.endsWith(kept.slice(start))).toBe(true);
+          expect(result.length).toBeGreaterThan(kept.length);
+          if (crlf) expect(result).not.toMatch(/[^\r]\n/);
+          expect((evalConfig(result) as { visits: unknown[] }).visits).toEqual([
+            ...entries.map(([, name]) => ({ country: "DE", city: name, date: "2024-04-25" })),
+            visit,
+          ]);
+        },
+      ),
+      { numRuns: 500 },
+    );
+  });
   it("refuses duplicates by country, folded city and dates", async () => {
     const { duplicateOf } = await import("../scripts/authoring.ts");
     const config = { visits: [{ country: "SE", city: "Ödsmål", dateRange: ["2025-06-18", "2025-06-24"] as [string, string] }] };

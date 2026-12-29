@@ -106,8 +106,9 @@ export function formatVisit(visit: AuthoredVisit, indent = "    "): string {
 }
 
 /**
- * Inserts a visit at the end of the `visits` array literal in data/visits.ts,
- * touching no other byte of the file.
+ * Inserts a visit at the end of the `visits` array literal in data/visits.ts.
+ * Every other byte stays, comments included; only a missing comma after the
+ * last visit is added.
  */
 export function insertVisit(source: string, visit: AuthoredVisit): string {
   const file = ts.createSourceFile("visits.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -127,26 +128,19 @@ export function insertVisit(source: string, visit: AuthoredVisit): string {
   const found: ts.ArrayLiteralExpression = array;
   const close = found.getEnd() - 1; // position of "]"
   const lineStart = source.lastIndexOf("\n", close) + 1;
-  // The closing bracket's own indentation, or the property line's when "[]" shares a line.
-  const closingLine = source.slice(lineStart, close);
-  const closingIndent = /^\s*$/.test(closingLine)
-    ? closingLine
-    : (source.slice(lineStart).match(/^\s*/)?.[0] ?? "");
-  const indent = `${closingIndent}  `;
-  const elements = found.elements;
-  let head: string;
-  if (!elements.length) {
-    head = `${source.slice(0, found.getStart() + 1)}\n`;
-    return `${head}${formatVisit(visit, indent)}\n${closingIndent}${source.slice(close)}`;
-  }
-  const last = elements[elements.length - 1];
-  let cursor = last.getEnd();
-  // Keep an existing trailing comma; add one when the array had none.
-  const afterLast = source.slice(cursor, close);
-  const comma = afterLast.match(/^\s*,/);
-  if (comma) cursor += comma[0].length;
-  head = comma ? source.slice(0, cursor) : `${source.slice(0, cursor)},`;
-  return `${head}\n${formatVisit(visit, indent)}${source.slice(lineStart - 1, lineStart)}${source.slice(lineStart)}`;
+  const beforeClose = source.slice(lineStart, close);
+  const closingIndent = beforeClose.match(/^\s*/)?.[0] ?? "";
+  const newline = source.includes("\r\n") ? "\r\n" : "\n";
+  const entry = `${formatVisit(visit, `${closingIndent}  `)}\n`.replaceAll("\n", newline);
+  // A "]" on a line of its own keeps that line; one that shares its line moves to a new one.
+  const alone = beforeClose === closingIndent;
+  const at = alone ? lineStart : close;
+  const last = found.elements.at(-1);
+  const head =
+    last && !found.elements.hasTrailingComma
+      ? `${source.slice(0, last.getEnd())},${source.slice(last.getEnd(), at)}`
+      : source.slice(0, at);
+  return `${head}${alone ? entry : `${newline}${entry}${closingIndent}`}${source.slice(at)}`;
 }
 
 export type CsvRow = { line: number; fields: Record<string, string> };
